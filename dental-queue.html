@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>🌸 Patient Queue</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #FEF0F3; font-family: 'Inter', system-ui, sans-serif; }
+  button, input, select, textarea { font-family: inherit; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: #FEF0F3; }
+  ::-webkit-scrollbar-thumb { background: #F5C6D0; border-radius: 3px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback } = React;
+
+const PROCEDURE_STEPS = [
+  { id:"initial_exam",       label:"Initial Exam", color:"#E8839A" },
+  { id:"treatment_planning", label:"Tx Planning",  color:"#F0A500" },
+  { id:"active_treatment",   label:"Active Tx",    color:"#3DAA6E" },
+  { id:"maintenance",        label:"Maintenance",  color:"#5BBFBA" },
+  { id:"discharged",         label:"Discharged",   color:"#B0A0A8" },
+];
+
+const CANDIDACY = [
+  { id:"good",          label:"Good Candidate",     color:"#3DAA6E", bg:"#E8F7EF" },
+  { id:"reassess",      label:"Needs Reassessment", color:"#E07B39", bg:"#FDF0E8" },
+  { id:"not_candidate", label:"Not a Candidate",    color:"#C0392B", bg:"#FDECEB" },
+];
+
+const TREATMENTS = [
+  "Oral Prophylaxis",
+  "Restoration / Filling",
+  "Tooth Extraction",
+  "Root Canal (RCT)",
+  "Crown / Bridge",
+  "RPD",
+  "Complete Denture",
+];
+
+const TX_COLOR = {
+  "Oral Prophylaxis":      "#5BBFBA",
+  "Restoration / Filling": "#3498DB",
+  "Tooth Extraction":      "#C0392B",
+  "Root Canal (RCT)":      "#9B59B6",
+  "Crown / Bridge":        "#E07B39",
+  "RPD":                   "#F0A500",
+  "Complete Denture":      "#E8839A",
+};
+
+const QUANTIFIABLE = ["Restoration / Filling","Tooth Extraction","Root Canal (RCT)"];
+const STORAGE_KEY  = "dentalqueue-patients-v1";
+const COUNTER_KEY  = "dentalqueue-counter-v1";
+
+const EMPTY_FORM = {
+  name:"", age:"", gender:"", treatments:[],
+  tx_qty:{"Restoration / Filling":0,"Tooth Extraction":0,"Root Canal (RCT)":0},
+  step:"initial_exam", candidacy:"good", notes:"",
+  next_appointment:"", visit_history:[],
+};
+
+const now = () => new Date().toLocaleString("en-PH",{dateStyle:"medium",timeStyle:"short"});
+
+function exportCSV(patients) {
+  const headers = ["Name","Age","Gender","Treatments","Restorations","Extractions","RCTs","Step","Candidacy","Next Appointment","Notes","Date Added","Visit History"];
+  const rows = patients.map(p => [
+    p.name, p.age, p.gender||"",
+    (p.treatments||[]).join("; "),
+    p.tx_qty?.["Restoration / Filling"]||0,
+    p.tx_qty?.["Tooth Extraction"]||0,
+    p.tx_qty?.["Root Canal (RCT)"]||0,
+    PROCEDURE_STEPS.find(s=>s.id===p.step)?.label||p.step,
+    CANDIDACY.find(c=>c.id===p.candidacy)?.label||p.candidacy,
+    p.next_appointment||"",
+    (p.notes||"").replace(/\n/g," "),
+    p.added||"",
+    (p.visit_history||[]).map(v=>`[${v.date}] ${v.note}`).join(" | "),
+  ]);
+  const csv = [headers,...rows].map(r=>r.map(c=>`"${String(c||"").replace(/"/g,'""')}"`).join(",")).join("\n");
+  const blob = new Blob([csv],{type:"text/csv"});
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement("a"); a.href=url;
+  a.download = `dental-queue-${new Date().toISOString().slice(0,10)}.csv`;
+  a.click(); URL.revokeObjectURL(url);
+}
+
+const labelSt = {display:"block",fontSize:11,fontWeight:700,color:"#9C6370",marginBottom:5,letterSpacing:0.5,textTransform:"uppercase"};
+const inputSt = {width:"100%",padding:"8px 12px",borderRadius:8,border:"1.5px solid #F5C6D0",fontSize:14,outline:"none",background:"#FFF8FA",boxSizing:"border-box",color:"#3D2028"};
+const btnSm   = (active,col) => ({fontSize:11,borderRadius:6,padding:"4px 10px",background:active?`${col}22`:"#FFF0F3",color:active?col:"#9C6370",border:active?`1.5px solid ${col}70`:"1.5px solid #F5C6D0",fontWeight:active?700:500,cursor:"pointer"});
+
+function App() {
+  const [patients,     setPatients]     = useState([]);
+  const [counter,      setCounter]      = useState(100);
+  const [loaded,       setLoaded]       = useState(false);
+  const [showModal,    setShowModal]    = useState(false);
+  const [editId,       setEditId]       = useState(null);
+  const [form,         setForm]         = useState(EMPTY_FORM);
+  const [filterStep,   setFilterStep]   = useState("all");
+  const [filterCand,   setFilterCand]   = useState("all");
+  const [search,       setSearch]       = useState("");
+  const [expandedId,   setExpandedId]   = useState(null);
+  const [logModal,     setLogModal]     = useState(false);
+  const [logPatientId, setLogPatientId] = useState(null);
+  const [logNote,      setLogNote]      = useState("");
+
+  useEffect(() => {
+    try { const d = localStorage.getItem(STORAGE_KEY); if(d) setPatients(JSON.parse(d)); } catch(_){}
+    try { const c = localStorage.getItem(COUNTER_KEY); if(c) setCounter(Number(c)); } catch(_){}
+    setLoaded(true);
+  }, []);
+
+  const saveP = (list) => { setPatients(list); try{ localStorage.setItem(STORAGE_KEY,JSON.stringify(list)); }catch(_){} };
+
+  const openAdd  = () => { setForm(EMPTY_FORM); setEditId(null); setShowModal(true); };
+  const openEdit = (p) => { setForm({...EMPTY_FORM,...p}); setEditId(p.id); setShowModal(true); };
+
+  const savePatient = () => {
+    if (!form.name.trim()) return;
+    if (editId !== null) {
+      saveP(patients.map(p => p.id===editId ? {...p,...form} : p));
+    } else {
+      const nid = counter+1;
+      saveP([...patients, {...form, id:nid, added:now(), visit_history:[]}]);
+      setCounter(nid); try{ localStorage.setItem(COUNTER_KEY,String(nid)); }catch(_){}
+    }
+    setShowModal(false);
+  };
+
+  const deletePatient = (id) => saveP(patients.filter(p=>p.id!==id));
+
+  const advanceStep = (id) => saveP(patients.map(p => {
+    if(p.id!==id) return p;
+    const idx = PROCEDURE_STEPS.findIndex(s=>s.id===p.step);
+    return idx < PROCEDURE_STEPS.length-1 ? {...p, step:PROCEDURE_STEPS[idx+1].id} : p;
+  }));
+
+  const toggleTx = (t) => setForm(f=>({...f, treatments:f.treatments.includes(t)?f.treatments.filter(x=>x!==t):[...f.treatments,t]}));
+
+  const openLog   = (id) => { setLogPatientId(id); setLogNote(""); setLogModal(true); };
+  const addLog    = () => {
+    if(!logNote.trim()) return;
+    saveP(patients.map(p => p.id!==logPatientId ? p : {...p, visit_history:[...(p.visit_history||[]),{date:now(),note:logNote.trim()}]}));
+    setLogModal(false);
+  };
+  const delVisit  = (pid,vi) => saveP(patients.map(p => {
+    if(p.id!==pid) return p;
+    const vh=[...(p.visit_history||[])]; vh.splice(vi,1); return {...p,visit_history:vh};
+  }));
+
+  const filtered = patients.filter(p => {
+    const ms = filterStep==="all"||p.step===filterStep;
+    const mc = filterCand==="all"||p.candidacy===filterCand;
+    const mq = p.name.toLowerCase().includes(search.toLowerCase())||(p.notes||"").toLowerCase().includes(search.toLowerCase());
+    return ms&&mc&&mq;
+  });
+
+  const stepCounts = PROCEDURE_STEPS.reduce((a,s)=>{a[s.id]=patients.filter(p=>p.step===s.id).length;return a},{});
+  const si = (id) => PROCEDURE_STEPS.find(s=>s.id===id)||PROCEDURE_STEPS[0];
+  const ci = (id) => CANDIDACY.find(c=>c.id===id)||CANDIDACY[0];
+
+  if (!loaded) return <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"#FEF0F3",color:"#C4A0A8",fontSize:15}}>Loading queue…</div>;
+
+  return (
+    <div style={{minHeight:"100vh",background:"#FEF0F3"}}>
+
+      {/* Header */}
+      <div style={{background:"#F9D0DA",borderBottom:"1.5px solid #F5C6D0",padding:"18px 24px",display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:10}}>
+        <div>
+          <div style={{color:"#C4848F",fontSize:10,letterSpacing:2,textTransform:"uppercase",marginBottom:2}}>UE College of Dentistry</div>
+          <div style={{color:"#3D2028",fontSize:20,fontWeight:800,letterSpacing:-0.5}}>🌸 Patient Queue</div>
+        </div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          <button onClick={()=>exportCSV(patients)} style={{background:"#fff",color:"#9C6370",border:"1.5px solid #F5C6D0",borderRadius:8,padding:"8px 15px",fontSize:13,fontWeight:600,cursor:"pointer"}}>↓ Export CSV</button>
+          <button onClick={openAdd} style={{background:"#E8839A",color:"#fff",border:"none",borderRadius:8,padding:"8px 16px",fontSize:13,fontWeight:700,cursor:"pointer"}}>+ Add Patient</button>
+        </div>
+      </div>
+
+      {/* Step Tabs */}
+      <div style={{background:"#fff",borderBottom:"1.5px solid #F5C6D0",padding:"10px 24px",display:"flex",gap:6,overflowX:"auto"}}>
+        {[{id:"all",label:`All (${patients.length})`,color:"#E8839A"},...PROCEDURE_STEPS.map(s=>({...s,label:`${s.label} (${stepCounts[s.id]})`}))].map(s => {
+          const active = filterStep===s.id;
+          return <button key={s.id} onClick={()=>setFilterStep(s.id)} style={{border:active?`2px solid ${s.color}`:"2px solid #F5C6D0",background:active?`${s.color}18`:"#fff",borderRadius:8,padding:"5px 12px",fontSize:12,fontWeight:700,cursor:"pointer",color:active?s.color:"#C4A0A8",whiteSpace:"nowrap"}}>{s.label}</button>;
+        })}
+      </div>
+
+      {/* Filters */}
+      <div style={{padding:"12px 24px",display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+        <input placeholder="Search name or notes…" value={search} onChange={e=>setSearch(e.target.value)} style={{flex:1,minWidth:180,padding:"7px 13px",borderRadius:8,border:"1.5px solid #F5C6D0",fontSize:13,outline:"none",background:"#fff",color:"#3D2028"}}/>
+        <select value={filterCand} onChange={e=>setFilterCand(e.target.value)} style={{padding:"7px 12px",borderRadius:8,border:"1.5px solid #F5C6D0",fontSize:13,background:"#fff",color:"#3D2028",cursor:"pointer"}}>
+          <option value="all">All Candidacy</option>
+          {CANDIDACY.map(c=><option key={c.id} value={c.id}>{c.label}</option>)}
+        </select>
+        <span style={{fontSize:12,color:"#C4A0A8"}}>{filtered.length} patient{filtered.length!==1?"s":""}</span>
+      </div>
+
+      {/* Cards */}
+      <div style={{padding:"0 24px 40px",display:"flex",flexDirection:"column",gap:10}}>
+        {filtered.length===0 && <div style={{textAlign:"center",color:"#C4A0A8",padding:"48px 0",fontSize:14}}>No patients match the current filters.</div>}
+        {filtered.map(p => {
+          const step=si(p.step), cand=ci(p.candidacy);
+          const stepIdx=PROCEDURE_STEPS.findIndex(s=>s.id===p.step);
+          const isExp=expandedId===p.id, visits=p.visit_history||[];
+          return (
+            <div key={p.id} style={{background:"#fff",borderRadius:14,boxShadow:"0 2px 8px rgba(232,131,154,0.10)",border:"1.5px solid #F9DDE3",overflow:"hidden"}}>
+              <div style={{height:4,background:step.color}}/>
+              <div style={{padding:"13px 16px"}}>
+                <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",gap:8}}>
+                  <div style={{flex:1}}>
+                    <div style={{display:"flex",alignItems:"center",gap:7,flexWrap:"wrap"}}>
+                      <span style={{fontWeight:700,fontSize:15,color:"#3D2028"}}>{p.name}</span>
+                      {p.age && <span style={{fontSize:11,color:"#9C6370",background:"#FEF0F3",borderRadius:5,padding:"1px 7px"}}>{p.age} yrs</span>}
+                      {p.gender && <span style={{fontSize:11,color:"#9C6370",background:"#FEF0F3",borderRadius:5,padding:"1px 7px"}}>{p.gender}</span>}
+                      <span style={{fontSize:11,fontWeight:700,borderRadius:5,padding:"2px 8px",color:cand.color,background:cand.bg}}>{cand.label}</span>
+                    </div>
+                  </div>
+                  <div style={{background:`${step.color}18`,color:step.color,borderRadius:7,padding:"4px 11px",fontSize:11,fontWeight:700,whiteSpace:"nowrap"}}>{step.label}</div>
+                </div>
+
+                {(p.treatments||[]).length>0 && (
+                  <div style={{display:"flex",flexWrap:"wrap",gap:4,marginTop:8}}>
+                    {p.treatments.map(t => {
+                      const qty=QUANTIFIABLE.includes(t)?(p.tx_qty?.[t]||0):null;
+                      return <span key={t} style={{fontSize:10,borderRadius:5,padding:"2px 8px",background:`${TX_COLOR[t]}18`,color:TX_COLOR[t],fontWeight:700,border:`1px solid ${TX_COLOR[t]}40`}}>{t}{qty!==null?` ×${qty}`:""}</span>;
+                    })}
+                  </div>
+                )}
+
+                <div style={{display:"flex",alignItems:"center",gap:3,marginTop:10}}>
+                  {PROCEDURE_STEPS.map((s,i)=>(
+                    <div key={s.id} style={{display:"flex",alignItems:"center",gap:3}}>
+                      <div style={{width:i<=stepIdx?10:8,height:i<=stepIdx?10:8,borderRadius:"50%",background:i<stepIdx?"#3DAA6E":i===stepIdx?step.color:"#F5C6D0",transition:"all 0.2s"}} title={s.label}/>
+                      {i<PROCEDURE_STEPS.length-1 && <div style={{width:14,height:2,borderRadius:2,background:i<stepIdx?"#3DAA6E":"#F5C6D0"}}/>}
+                    </div>
+                  ))}
+                  <span style={{fontSize:10,color:"#C4A0A8",marginLeft:5}}>{stepIdx+1}/{PROCEDURE_STEPS.length}</span>
+                  {visits.length>0 && <span style={{fontSize:10,color:"#C4A0A8",marginLeft:8}}>· {visits.length} visit{visits.length!==1?"s":""}</span>}
+                </div>
+
+                {p.next_appointment && (
+                  <div style={{marginTop:8,display:"inline-flex",alignItems:"center",gap:5,background:"#FEF0F3",borderRadius:6,padding:"3px 10px",fontSize:11,color:"#E8839A",fontWeight:600}}>
+                    📅 Next appt: {new Date(p.next_appointment).toLocaleDateString("en-PH",{dateStyle:"medium"})}
+                  </div>
+                )}
+
+                {isExp && (
+                  <div style={{marginTop:10}}>
+                    {p.notes && <div style={{background:"#FEF0F3",borderRadius:7,padding:"8px 12px",fontSize:12,color:"#9C6370",borderLeft:`3px solid ${step.color}`,marginBottom:10}}><span style={{fontWeight:700,color:"#3D2028"}}>Notes: </span>{p.notes}</div>}
+                    <div style={{marginBottom:6}}>
+                      <div style={{fontSize:11,fontWeight:700,color:"#C4A0A8",letterSpacing:0.5,textTransform:"uppercase",marginBottom:6}}>Visit History</div>
+                      {visits.length===0
+                        ? <div style={{fontSize:12,color:"#C4A0A8",fontStyle:"italic"}}>No visits logged yet.</div>
+                        : <div style={{display:"flex",flexDirection:"column",gap:5}}>
+                            {visits.map((v,i)=>(
+                              <div key={i} style={{background:"#FEF0F3",borderRadius:7,padding:"7px 10px",fontSize:12,color:"#3D2028",display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8}}>
+                                <div><span style={{color:"#C4A0A8",fontSize:10,display:"block",marginBottom:2}}>{v.date}</span>{v.note}</div>
+                                <button onClick={()=>delVisit(p.id,i)} style={{background:"none",border:"none",color:"#C0392B",fontSize:12,cursor:"pointer",flexShrink:0,padding:0}}>✕</button>
+                              </div>
+                            ))}
+                          </div>
+                      }
+                    </div>
+                    <div style={{fontSize:10,color:"#C4A0A8",marginTop:4}}>Added: {p.added}</div>
+                  </div>
+                )}
+
+                <div style={{display:"flex",gap:6,marginTop:10,flexWrap:"wrap"}}>
+                  <button onClick={()=>setExpandedId(isExp?null:p.id)} style={{background:"#FEF0F3",color:"#9C6370",border:"1px solid #F5C6D0",borderRadius:7,padding:"5px 11px",fontSize:11,fontWeight:600,cursor:"pointer"}}>{isExp?"▲ Less":"▼ Details"}</button>
+                  <button onClick={()=>openLog(p.id)} style={{background:"#FEF0F3",color:"#E8839A",border:"1px solid #F5C6D0",borderRadius:7,padding:"5px 11px",fontSize:11,fontWeight:700,cursor:"pointer"}}>+ Log Visit</button>
+                  {stepIdx<PROCEDURE_STEPS.length-1 && <button onClick={()=>advanceStep(p.id)} style={{background:step.color,color:"#fff",border:"none",borderRadius:7,padding:"5px 11px",fontSize:11,fontWeight:700,cursor:"pointer"}}>→ {PROCEDURE_STEPS[stepIdx+1].label}</button>}
+                  <button onClick={()=>openEdit(p)} style={{background:"#fff",color:"#E8839A",border:"1.5px solid #F5C6D0",borderRadius:7,padding:"4px 11px",fontSize:11,fontWeight:700,cursor:"pointer"}}>Edit</button>
+                  <button onClick={()=>deletePatient(p.id)} style={{background:"#fff",color:"#C0392B",border:"1.5px solid #FBCFCE",borderRadius:7,padding:"4px 11px",fontSize:11,fontWeight:700,cursor:"pointer",marginLeft:"auto"}}>Remove</button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Add/Edit Modal */}
+      {showModal && (
+        <div onClick={e=>e.target===e.currentTarget&&setShowModal(false)} style={{position:"fixed",inset:0,background:"rgba(180,80,100,0.18)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000,padding:16}}>
+          <div style={{background:"#fff",borderRadius:16,width:"100%",maxWidth:540,maxHeight:"92vh",overflowY:"auto",boxShadow:"0 8px 40px rgba(232,131,154,0.22)"}}>
+            <div style={{padding:"18px 22px 0"}}>
+              <div style={{fontWeight:800,fontSize:17,color:"#3D2028",marginBottom:16}}>{editId?"Edit Patient":"New Patient"}</div>
+
+              <div style={{display:"flex",gap:10,marginBottom:12}}>
+                <div style={{flex:1}}>
+                  <label style={labelSt}>Full Name *</label>
+                  <input value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))} placeholder="e.g. Maria Santos" style={inputSt}/>
+                </div>
+                <div style={{width:80}}>
+                  <label style={labelSt}>Age</label>
+                  <input type="number" value={form.age} onChange={e=>setForm(f=>({...f,age:e.target.value}))} placeholder="—" style={inputSt}/>
+                </div>
+              </div>
+
+              <div style={{marginBottom:12}}>
+                <label style={labelSt}>Gender</label>
+                <div style={{display:"flex",gap:6}}>
+                  {["Male","Female","Idk"].map(g=>{
+                    const sel=form.gender===g;
+                    return <button key={g} onClick={()=>setForm(f=>({...f,gender:sel?"":g}))} style={{...btnSm(sel,"#E8839A"),fontSize:12,padding:"6px 16px"}}>{g}</button>;
+                  })}
+                </div>
+              </div>
+
+              <div style={{marginBottom:12}}>
+                <label style={labelSt}>Next Appointment</label>
+                <input type="date" value={form.next_appointment} onChange={e=>setForm(f=>({...f,next_appointment:e.target.value}))} style={inputSt}/>
+              </div>
+
+              <div style={{marginBottom:12}}>
+                <label style={labelSt}>Treatments Needed</label>
+                <div style={{display:"flex",flexWrap:"wrap",gap:5}}>
+                  {TREATMENTS.map(t=>{
+                    const sel=(form.treatments||[]).includes(t);
+                    const isQty=QUANTIFIABLE.includes(t);
+                    const qty=form.tx_qty?.[t]||0;
+                    if(isQty){
+                      const active=qty>0;
+                      return (
+                        <div key={t} style={{display:"flex",alignItems:"center",borderRadius:6,overflow:"hidden",border:active?`1.5px solid ${TX_COLOR[t]}70`:"1.5px solid #F5C6D0",background:active?`${TX_COLOR[t]}12`:"#FFF0F3"}}>
+                          <button onClick={()=>{
+                            const nq=Math.max(0,qty-1);
+                            const treatments=nq>0?[...new Set([...(form.treatments||[]),t])]:(form.treatments||[]).filter(x=>x!==t);
+                            setForm(f=>({...f,treatments,tx_qty:{...f.tx_qty,[t]:nq}}));
+                          }} style={{background:"none",border:"none",padding:"4px 8px",color:active?TX_COLOR[t]:"#C4A0A8",cursor:"pointer",fontSize:14,fontWeight:700,lineHeight:1}}>−</button>
+                          <span style={{minWidth:22,textAlign:"center",fontSize:11,fontWeight:700,color:active?TX_COLOR[t]:"#C4A0A8"}}>{qty}</span>
+                          <button onClick={()=>{
+                            const nq=qty+1;
+                            const treatments=[...new Set([...(form.treatments||[]),t])];
+                            setForm(f=>({...f,treatments,tx_qty:{...f.tx_qty,[t]:nq}}));
+                          }} style={{background:"none",border:"none",padding:"4px 8px",color:TX_COLOR[t],cursor:"pointer",fontSize:14,fontWeight:700,lineHeight:1}}>+</button>
+                          <span style={{fontSize:10,paddingRight:8,fontWeight:600,color:active?TX_COLOR[t]:"#C4A0A8"}}>{t}</span>
+                        </div>
+                      );
+                    }
+                    return <button key={t} onClick={()=>toggleTx(t)} style={btnSm(sel,TX_COLOR[t])}>{sel?"✓ ":""}{t}</button>;
+                  })}
+                </div>
+              </div>
+
+              <div style={{marginBottom:12}}>
+                <label style={labelSt}>Procedure Step</label>
+                <div style={{display:"flex",gap:5,flexWrap:"wrap"}}>
+                  {PROCEDURE_STEPS.map(s=>{
+                    const sel=form.step===s.id;
+                    return <button key={s.id} onClick={()=>setForm(f=>({...f,step:s.id}))} style={{...btnSm(sel,s.color),fontSize:12,padding:"5px 11px"}}>{s.label}</button>;
+                  })}
+                </div>
+              </div>
+
+              <div style={{marginBottom:12}}>
+                <label style={labelSt}>Candidacy</label>
+                <div style={{display:"flex",gap:5,flexWrap:"wrap"}}>
+                  {CANDIDACY.map(c=>{
+                    const sel=form.candidacy===c.id;
+                    return <button key={c.id} onClick={()=>setForm(f=>({...f,candidacy:c.id}))} style={{...btnSm(sel,c.color),fontSize:12,padding:"5px 11px",background:sel?c.bg:"#FEF0F3"}}>{c.label}</button>;
+                  })}
+                </div>
+              </div>
+
+              <div style={{marginBottom:18}}>
+                <label style={labelSt}>Notes</label>
+                <textarea value={form.notes} onChange={e=>setForm(f=>({...f,notes:e.target.value}))} placeholder="Medical history, referrals, compliance notes…" rows={3} style={{...inputSt,resize:"vertical"}}/>
+              </div>
+            </div>
+
+            <div style={{display:"flex",gap:8,padding:"14px 22px",borderTop:"1px solid #F9DDE3",background:"#FEF8F9",borderRadius:"0 0 16px 16px"}}>
+              <button onClick={()=>setShowModal(false)} style={{flex:1,background:"#fff",color:"#9C6370",border:"1.5px solid #F5C6D0",borderRadius:8,padding:"9px",fontSize:14,fontWeight:600,cursor:"pointer"}}>Cancel</button>
+              <button onClick={savePatient} style={{flex:2,background:form.name.trim()?"#E8839A":"#F0C0CB",color:"#fff",border:"none",borderRadius:8,padding:"9px",fontSize:14,fontWeight:700,cursor:form.name.trim()?"pointer":"default"}}>{editId?"Save Changes":"Add to Queue"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Log Visit Modal */}
+      {logModal && (
+        <div onClick={e=>e.target===e.currentTarget&&setLogModal(false)} style={{position:"fixed",inset:0,background:"rgba(180,80,100,0.18)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000,padding:16}}>
+          <div style={{background:"#fff",borderRadius:16,width:"100%",maxWidth:420,boxShadow:"0 8px 40px rgba(232,131,154,0.22)",overflow:"hidden"}}>
+            <div style={{padding:"18px 22px 0"}}>
+              <div style={{fontWeight:800,fontSize:16,color:"#3D2028",marginBottom:4}}>Log Visit</div>
+              <div style={{fontSize:12,color:"#C4A0A8",marginBottom:14}}>{patients.find(p=>p.id===logPatientId)?.name} · {now()}</div>
+              <label style={labelSt}>Visit Note</label>
+              <textarea value={logNote} onChange={e=>setLogNote(e.target.value)} placeholder="Procedure done, patient response, next steps…" rows={4} style={{...inputSt,resize:"vertical",marginBottom:18}} autoFocus/>
+            </div>
+            <div style={{display:"flex",gap:8,padding:"14px 22px",borderTop:"1px solid #F9DDE3",background:"#FEF8F9"}}>
+              <button onClick={()=>setLogModal(false)} style={{flex:1,background:"#fff",color:"#9C6370",border:"1.5px solid #F5C6D0",borderRadius:8,padding:"9px",fontSize:14,fontWeight:600,cursor:"pointer"}}>Cancel</button>
+              <button onClick={addLog} style={{flex:2,background:logNote.trim()?"#E8839A":"#F0C0CB",color:"#fff",border:"none",borderRadius:8,padding:"9px",fontSize:14,fontWeight:700,cursor:logNote.trim()?"pointer":"default"}}>Save Visit</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
