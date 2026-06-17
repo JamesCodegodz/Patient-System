@@ -91,6 +91,88 @@ function exportCSV(patients) {
   a.click(); URL.revokeObjectURL(url);
 }
 
+function importCSV(e, patients, saveP, counter, setCounter) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    try {
+      const lines = ev.target.result.split("\n").filter(l=>l.trim());
+      const parse = (line) => {
+        const cols = []; let cur = "", inQ = false;
+        for (let i=0;i<line.length;i++){
+          if(line[i]==='"'){inQ=!inQ;}
+          else if(line[i]===','&&!inQ){cols.push(cur.replace(/^"|"$/g,"").replace(/""/g,'"'));cur="";}
+          else{cur+=line[i];}
+        }
+        cols.push(cur.replace(/^"|"$/g,"").replace(/""/g,'"'));
+        return cols;
+      };
+      const headers = parse(lines[0]);
+      const nameIdx = headers.indexOf("Name");
+      const ageIdx  = headers.indexOf("Age");
+      const genIdx  = headers.indexOf("Gender");
+      const txIdx   = headers.indexOf("Treatments");
+      const resIdx  = headers.indexOf("Restorations");
+      const extIdx  = headers.indexOf("Extractions");
+      const rctIdx  = headers.indexOf("RCTs");
+      const stepIdx = headers.indexOf("Step");
+      const candIdx = headers.indexOf("Candidacy");
+      const apptIdx = headers.indexOf("Next Appointment");
+      const noteIdx = headers.indexOf("Notes");
+      const addIdx  = headers.indexOf("Date Added");
+      const visIdx  = headers.indexOf("Visit History");
+
+      const stepMap = {"Initial Exam":"initial_exam","Tx Planning":"treatment_planning","Active Tx":"active_treatment","Maintenance":"maintenance","Discharged":"discharged"};
+      const candMap = {"Good Candidate":"good","Needs Reassessment":"reassess","Not a Candidate":"not_candidate"};
+
+      let ctr = counter;
+      const imported = lines.slice(1).filter(l=>l.trim()).map(line => {
+        const cols = parse(line);
+        const txList = cols[txIdx] ? cols[txIdx].split(";").map(t=>t.trim()).filter(Boolean) : [];
+        const visitRaw = visIdx>=0 && cols[visIdx] ? cols[visIdx].split(" | ").filter(Boolean) : [];
+        const visits = visitRaw.map(v => {
+          const m = v.match(/^\[(.+?)\]\s*(.+)$/);
+          return m ? {date:m[1], note:m[2]} : {date:"", note:v};
+        });
+        ctr++;
+        return {
+          id: ctr,
+          name:  cols[nameIdx]||"",
+          age:   cols[ageIdx]||"",
+          gender:cols[genIdx]||"",
+          treatments: txList,
+          tx_qty: {
+            "Restoration / Filling": resIdx>=0 ? Number(cols[resIdx])||0 : 0,
+            "Tooth Extraction":      extIdx>=0 ? Number(cols[extIdx])||0 : 0,
+            "Root Canal (RCT)":      rctIdx>=0 ? Number(cols[rctIdx])||0 : 0,
+          },
+          step:             stepMap[cols[stepIdx]]||"initial_exam",
+          candidacy:        candMap[cols[candIdx]]||"good",
+          next_appointment: cols[apptIdx]||"",
+          notes:            cols[noteIdx]||"",
+          added:            addIdx>=0 ? cols[addIdx]||"" : "",
+          visit_history:    visits,
+        };
+      });
+
+      // Merge: skip duplicates by name+added, append new ones
+      const existing = patients;
+      const toAdd = imported.filter(imp =>
+        !existing.some(ex => ex.name===imp.name && ex.added===imp.added)
+      );
+      const merged = [...existing, ...toAdd];
+      saveP(merged);
+      setCounter(ctr);
+      try{ localStorage.setItem("dentalqueue-counter-v1", String(ctr)); }catch(_){}
+      alert(`✅ Imported ${toAdd.length} new patient${toAdd.length!==1?"s":""}!${imported.length-toAdd.length>0?" ("+( imported.length-toAdd.length)+" duplicates skipped)":""}`);
+    } catch(err) {
+      alert("❌ Import failed. Make sure you're using a CSV exported from this app.");
+    }
+  };
+  reader.readAsText(file);
+}
+
 const labelSt = {display:"block",fontSize:11,fontWeight:700,color:"#9C6370",marginBottom:5,letterSpacing:0.5,textTransform:"uppercase"};
 const inputSt = {width:"100%",padding:"8px 12px",borderRadius:8,border:"1.5px solid #F5C6D0",fontSize:14,outline:"none",background:"#FFF8FA",boxSizing:"border-box",color:"#3D2028"};
 const btnSm   = (active,col) => ({fontSize:11,borderRadius:6,padding:"4px 10px",background:active?`${col}22`:"#FFF0F3",color:active?col:"#9C6370",border:active?`1.5px solid ${col}70`:"1.5px solid #F5C6D0",fontWeight:active?700:500,cursor:"pointer"});
@@ -108,6 +190,7 @@ function App() {
   const [expandedId,   setExpandedId]   = useState(null);
   const [logModal,     setLogModal]     = useState(false);
   const [logPatientId, setLogPatientId] = useState(null);
+  const importRef = React.useRef(null);
   const [logNote,      setLogNote]      = useState("");
 
   useEffect(() => {
@@ -177,6 +260,8 @@ function App() {
           <div style={{color:"#3D2028",fontSize:20,fontWeight:800,letterSpacing:-0.5}}>🌸 Patient Queue</div>
         </div>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          <input ref={importRef} type="file" accept=".csv" style={{display:"none"}} onChange={e=>{ importCSV(e, patients, saveP, counter, setCounter); importRef.current.value=""; }}/>
+          <button onClick={()=>importRef.current.click()} style={{background:"#fff",color:"#9C6370",border:"1.5px solid #F5C6D0",borderRadius:8,padding:"8px 15px",fontSize:13,fontWeight:600,cursor:"pointer"}}>↑ Import CSV</button>
           <button onClick={()=>exportCSV(patients)} style={{background:"#fff",color:"#9C6370",border:"1.5px solid #F5C6D0",borderRadius:8,padding:"8px 15px",fontSize:13,fontWeight:600,cursor:"pointer"}}>↓ Export CSV</button>
           <button onClick={openAdd} style={{background:"#E8839A",color:"#fff",border:"none",borderRadius:8,padding:"8px 16px",fontSize:13,fontWeight:700,cursor:"pointer"}}>+ Add Patient</button>
         </div>
