@@ -103,7 +103,7 @@ function App() {
   const [editId,       setEditId]       = useState(null);
   const [form,         setForm]         = useState(EMPTY_FORM);
   const [filterStep,   setFilterStep]   = useState("all");
-  const [filterCand,   setFilterCand]   = useState("all");
+  const [filterTx,     setFilterTx]     = useState("all");
   const [search,       setSearch]       = useState("");
   const [expandedId,   setExpandedId]   = useState(null);
   const [logModal,     setLogModal]     = useState(false);
@@ -156,9 +156,9 @@ function App() {
 
   const filtered = patients.filter(p => {
     const ms = filterStep==="all"||p.step===filterStep;
-    const mc = filterCand==="all"||p.candidacy===filterCand;
+    const mt = filterTx==="all"||(p.treatments||[]).includes(filterTx);
     const mq = p.name.toLowerCase().includes(search.toLowerCase())||(p.notes||"").toLowerCase().includes(search.toLowerCase());
-    return ms&&mc&&mq;
+    return ms&&mt&&mq;
   });
 
   const stepCounts = PROCEDURE_STEPS.reduce((a,s)=>{a[s.id]=patients.filter(p=>p.step===s.id).length;return a},{});
@@ -193,9 +193,9 @@ function App() {
       {/* Filters */}
       <div style={{padding:"12px 24px",display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
         <input placeholder="Search name or notes…" value={search} onChange={e=>setSearch(e.target.value)} style={{flex:1,minWidth:180,padding:"7px 13px",borderRadius:8,border:"1.5px solid #F5C6D0",fontSize:13,outline:"none",background:"#fff",color:"#3D2028"}}/>
-        <select value={filterCand} onChange={e=>setFilterCand(e.target.value)} style={{padding:"7px 12px",borderRadius:8,border:"1.5px solid #F5C6D0",fontSize:13,background:"#fff",color:"#3D2028",cursor:"pointer"}}>
-          <option value="all">All Candidacy</option>
-          {CANDIDACY.map(c=><option key={c.id} value={c.id}>{c.label}</option>)}
+        <select value={filterTx} onChange={e=>setFilterTx(e.target.value)} style={{padding:"7px 12px",borderRadius:8,border:"1.5px solid #F5C6D0",fontSize:13,background:"#fff",color:"#3D2028",cursor:"pointer"}}>
+          <option value="all">All Treatments</option>
+          {TREATMENTS.map(t=><option key={t} value={t}>{t}</option>)}
         </select>
         <span style={{fontSize:12,color:"#C4A0A8"}}>{filtered.length} patient{filtered.length!==1?"s":""}</span>
       </div>
